@@ -106,8 +106,7 @@ export async function POST(request: Request) {
   }
 
   await db.insert(bookings).values(newBooking);
-  for (const target of targetPlatforms(platform)) {
-    await db.insert(actionables).values({
+  const createdActionables = targetPlatforms(platform).map((target) => ({
       id: crypto.randomUUID(),
       bookingId: id,
       platform: target,
@@ -115,15 +114,18 @@ export async function POST(request: Request) {
       note: `Block ${room} on ${target} for ${formatDate(checkinDate)} to ${formatDate(checkoutDate)}.`,
       status: "Pending",
       createdAt: now,
-    });
+  }));
+  for (const actionable of createdActionables) {
+    await db.insert(actionables).values(actionable);
   }
-  await db.insert(auditLog).values({
+  const history = {
     id: crypto.randomUUID(),
     bookingId: id,
     eventType: "Created",
     summary: `${bookingLabel(newBooking)} was added.`,
     createdAt: now,
-  });
+  };
+  await db.insert(auditLog).values(history);
 
-  return Response.json({ booking: newBooking }, { status: 201 });
+  return Response.json({ booking: newBooking, actionables: createdActionables, history }, { status: 201 });
 }

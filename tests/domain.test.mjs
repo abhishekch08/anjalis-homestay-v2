@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  datesOverlap,
   editedActionType,
   releasePlatforms,
   targetPlatforms,
@@ -39,4 +40,10 @@ test("ISO date validation rejects impossible and malformed calendar dates", () =
   assert.equal(validIsoDate("2026-13-01"), false);
   assert.equal(validIsoDate("21/08/2026"), false);
   assert.equal(validIsoDate(""), false);
+});
+
+test("date overlap follows checkout-is-free semantics", () => {
+  assert.equal(datesOverlap("2026-08-20", "2026-08-25", "2026-08-24", "2026-08-27"), true);
+  assert.equal(datesOverlap("2026-08-20", "2026-08-25", "2026-08-25", "2026-08-27"), false);
+  assert.equal(datesOverlap("2026-08-20", "2026-08-25", "2026-08-18", "2026-08-20"), false);
 });

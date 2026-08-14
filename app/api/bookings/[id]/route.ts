@@ -31,14 +31,15 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   const now = new Date().toISOString();
   await db.delete(actionables).where(eq(actionables.bookingId, id));
   await db.delete(bookings).where(eq(bookings.id, id));
-  await db.insert(auditLog).values({
+  const history = {
     id: crypto.randomUUID(),
     bookingId: id,
     eventType: "Deleted",
     summary: `${bookingLabel(current)} was permanently deleted.`,
     createdAt: now,
-  });
-  return Response.json({ ok: true });
+  };
+  await db.insert(auditLog).values(history);
+  return Response.json({ ok: true, history });
 }
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {

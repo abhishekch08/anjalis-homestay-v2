@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { datesOverlap, targetPlatforms } from "../lib/domain";
 
 type Booking = {
   id: string; guestName: string; platform: string; room: string; checkinDate: string; checkoutDate: string;
@@ -16,6 +17,8 @@ type BookingDraft = { guestName: string; platform: string; room: string; checkin
 type ApiBody = {
   error?: string;
   conflicts?: Booking[];
+  booking?: Booking;
+  actionables?: Actionable[];
   actionable?: Pick<Actionable, "id" | "status" | "completedAt">;
   history?: HistoryItem;
 };
@@ -78,8 +81,9 @@ export default function BookingManager() {
   const [savingActionIds, setSavingActionIds] = useState<Set<string>>(new Set());
   const [clock, setClock] = useState(() => Date.now());
 
-  const loadData = useCallback(async () => {
-    setLoading(true); setError("");
+  const loadData = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true);
+    setError("");
     try {
       const response = await fetch("/api/bookings", { cache: "no-store" });
       if (response.status === 401) { setAuth("out"); setLoading(false); return; }
@@ -89,7 +93,7 @@ export default function BookingManager() {
     } catch {
       setError("Could not load the booking database. Please refresh once.");
     }
-    setLoading(false);
+    if (showLoading) setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -165,23 +169,54 @@ export default function BookingManager() {
   const upcomingCheckouts = futureCheckouts.slice(0, 4);
 
   function openNew() { setEditing(null); setDraft(defaultDraft()); setConflicts([]); setModal("booking"); }
-  function openEdit(item: Booking) { setEditing(item); setDraft({ guestName: item.guestName, platform: item.platform, room: item.room, checkinDate: item.checkinDate, checkoutDate: item.checkoutDate }); setConflicts([]); setModal("booking"); }
-  function openCancel(item: Booking) { setCancelTarget(item); setModal("cancel"); }
+  function openEdit(item: Booking) { if (item.id.startsWith("pending-")) return; setEditing(item); setDraft({ guestName: item.guestName, platform: item.platform, room: item.room, checkinDate: item.checkinDate, checkoutDate: item.checkoutDate }); setConflicts([]); setModal("booking"); }
+  function openCancel(item: Booking) { if (item.id.startsWith("pending-")) return; setCancelTarget(item); setModal("cancel"); }
 
   async function saveBooking(forceReplace = false) {
+    if (!editing && !forceReplace) {
+      const localConflicts = data.bookings.filter((item) => item.status === "Active" && item.room === draft.room && datesOverlap(item.checkinDate, item.checkoutDate, draft.checkinDate, draft.checkoutDate));
+      if (localConflicts.length) { setConflicts(localConflicts); setModal("conflict"); return; }
+    }
+
     setSaving(true); setError("");
+    let optimisticId = "";
+    if (!editing && !forceReplace) {
+      optimisticId = `pending-${crypto.randomUUID()}`;
+      const now = new Date().toISOString();
+      const optimisticBooking: Booking = { id: optimisticId, guestName: draft.guestName.trim(), platform: draft.platform, room: draft.room, checkinDate: draft.checkinDate, checkoutDate: draft.checkoutDate, status: "Active", createdAt: now, updatedAt: now };
+      const optimisticActionables: Actionable[] = targetPlatforms(draft.platform).map((platform) => ({ id: `pending-${crypto.randomUUID()}`, bookingId: optimisticId, platform, actionType: "Block", note: "", status: "Pending", createdAt: now }));
+      setData((current) => ({ ...current, bookings: [...current.bookings, optimisticBooking], actionables: [...optimisticActionables, ...current.actionables] }));
+      setModal("none");
+    }
+
+    const removeOptimistic = () => {
+      if (!optimisticId) return;
+      setData((current) => ({ ...current, bookings: current.bookings.filter((item) => item.id !== optimisticId), actionables: current.actionables.filter((item) => item.bookingId !== optimisticId) }));
+    };
+
     try {
       const response = await fetch(editing ? `/api/bookings/${editing.id}` : "/api/bookings", {
         method: editing ? "PATCH" : "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(editing ? { ...draft, action: "edit", forceReplace } : { ...draft, forceReplace }),
       });
       const body = await responseBody(response);
-      if (response.status === 401) { setAuth("out"); setModal("none"); return; }
-      if (response.status === 409) { setConflicts(body.conflicts ?? []); setModal("conflict"); return; }
-      if (!response.ok) { setError(body.error ?? "Could not save booking"); return; }
-      setModal("none"); await loadData();
+      if (response.status === 401) { removeOptimistic(); setAuth("out"); setModal("none"); return; }
+      if (response.status === 409) { removeOptimistic(); setConflicts(body.conflicts ?? []); setModal("conflict"); return; }
+      if (!response.ok) { removeOptimistic(); setError(body.error ?? "Could not save booking"); setModal("booking"); return; }
+
+      if (optimisticId && body.booking && body.actionables) {
+        setData((current) => ({
+          bookings: current.bookings.map((item) => item.id === optimisticId ? body.booking! : item),
+          actionables: [...body.actionables!, ...current.actionables.filter((item) => item.bookingId !== optimisticId)],
+          history: body.history ? [body.history, ...current.history.filter((item) => item.id !== body.history?.id)] : current.history,
+        }));
+      } else {
+        removeOptimistic(); setModal("none"); await loadData(false);
+      }
     } catch {
+      removeOptimistic();
       setError("Could not save the booking. Check your internet and try again.");
+      setModal("booking");
     } finally {
       setSaving(false);
     }
@@ -194,21 +229,32 @@ export default function BookingManager() {
       const body = await responseBody(response);
       if (response.status === 401) { setAuth("out"); setModal("none"); return; }
       if (!response.ok) { setError(body.error ?? "Could not cancel booking"); return; }
-      setModal("none"); setCancelTarget(null); await loadData();
+      setModal("none"); setCancelTarget(null); await loadData(false);
     } catch {
       setError("Could not cancel the booking. Check your internet and try again.");
     } finally { setSaving(false); }
   }
   async function deleteBooking() {
     if (!editing) return;
+    const deletedBooking = editing;
+    const deletedActionables = data.actionables.filter((item) => item.bookingId === deletedBooking.id);
     setSaving(true); setError("");
+    setModal("none"); setEditing(null);
+    setData((current) => ({ ...current, bookings: current.bookings.filter((item) => item.id !== deletedBooking.id), actionables: current.actionables.filter((item) => item.bookingId !== deletedBooking.id) }));
     try {
-      const response = await fetch(`/api/bookings/${editing.id}`, { method: "DELETE" });
+      const response = await fetch(`/api/bookings/${deletedBooking.id}`, { method: "DELETE" });
       const body = await responseBody(response);
       if (response.status === 401) { setAuth("out"); setModal("none"); return; }
-      if (!response.ok) { setError(body.error ?? "Could not delete booking"); setModal("booking"); return; }
-      setModal("none"); setEditing(null); await loadData();
+      if (!response.ok) throw new Error(body.error ?? "Could not delete booking");
+      if (body.history) setData((current) => ({ ...current, history: [body.history!, ...current.history.filter((item) => item.id !== body.history?.id)] }));
     } catch {
+      setData((current) => ({
+        ...current,
+        bookings: current.bookings.some((item) => item.id === deletedBooking.id) ? current.bookings : [...current.bookings, deletedBooking],
+        actionables: [...deletedActionables.filter((item) => !current.actionables.some((currentItem) => currentItem.id === item.id)), ...current.actionables],
+      }));
+      setEditing(deletedBooking);
+      setDraft({ guestName: deletedBooking.guestName, platform: deletedBooking.platform, room: deletedBooking.room, checkinDate: deletedBooking.checkinDate, checkoutDate: deletedBooking.checkoutDate });
       setError("Could not delete the booking. Check your internet and try again.");
       setModal("booking");
     } finally { setSaving(false); }

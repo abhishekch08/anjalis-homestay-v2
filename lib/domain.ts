@@ -36,6 +36,10 @@ export function targetPlatforms(source: string) {
     : OTA_PLATFORMS.filter((platform) => platform !== source);
 }
 
+export function datesOverlap(firstStart: string, firstEnd: string, secondStart: string, secondEnd: string) {
+  return firstStart < secondEnd && firstEnd > secondStart;
+}
+
 export function releasePlatforms(source: string, completedPlatforms: string[]) {
   const sourcePlatforms = OTA_PLATFORMS.includes(source as (typeof OTA_PLATFORMS)[number]) ? [source] : [];
   return [...new Set([...sourcePlatforms, ...completedPlatforms.filter((platform) => OTA_PLATFORMS.includes(platform as (typeof OTA_PLATFORMS)[number]))])];
